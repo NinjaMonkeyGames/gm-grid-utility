@@ -748,6 +748,7 @@ constructor
         if (_col < 0 || _col >= array_length(model.tile_data[_row])) then return;
 
         var _tile = model.tile_data[_row][_col];
+		
         _tile.angle = (((_tile.angle + _direction) mod 360) + 360) mod 360;
         model.is_dirty = true;
     }
