@@ -35,15 +35,15 @@
 //          - Build tile draw entries (origin & rotation compensated) [3.1b.7]
 //              - Row loop & out of bounds guard [3.1b.7a]
 //              - Column loop & out of bounds guard [3.1b.7b]
-//              - Sprite corners relative to origin [3.1b.7c]
+//              - Sprite corners relative to origin (incl. per-tile scale) [3.1b.7c]
 //              - Rotation values [3.1b.7d]
 //              - Rotated bounding box top-left [3.1b.7e]
-//              - Store draw entry aligned to cell top-left [3.1b.7f]
+//              - Store draw entry aligned to cell top-left (carries tile scale) [3.1b.7f]
 // 3.2 Internal Helpers & Utilities
 //      3.2a convert_letters (Atlas-style coordinate converter)
 //      3.2b guard_alive (Instance destruction validation guard)
-//      3.2c get_x (Get column index from X coordinate)
-//      3.2d get_y (Get row index from Y coordinate)
+//      3.2c get_x (Get column index from X coordinate, shifted or raw)
+//      3.2d get_y (Get row index from Y coordinate, shifted or raw)
 //      3.2e shift_x (Shift columns utility)
 //      3.2f shift_y (Shift rows utility)
 //      3.2g clamp_shifts (Keep both shifts valid for current quantities)
@@ -53,6 +53,7 @@
 //      3.2k set_coords (Highlight labels under a given point)
 //      3.2l set_cursor (Pointer graphic while over the grid)
 //      3.2m rotate_tile (Rotate tile at cell coordinates by 90 degrees)
+//      3.2n delete_tile (Delete tile at cell coordinates by zeroing its scale)
 // 3.3 Lifecycle & Event Methods
 //      3.3a step (Frame update logic)
 //          - Guard alive [3.3a.1]
@@ -61,7 +62,7 @@
 //          - Selection & cursor update [3.3a.4]
 //      3.3b draw (State preservation & rendering)
 //          - Guard destroyed check [3.3b.1]
-//          - Sync & draw tiles [3.3b.2]
+//          - Sync & draw tiles (uses stored per-tile scale) [3.3b.2]
 //          - Store current draw values [3.3b.3]
 //          - Draw row labels [3.3b.4]
 //          - Draw column labels [3.3b.5]
@@ -157,7 +158,7 @@ global.grid_vformat = undefined;    // Shared vertex format for all grid instanc
  @param {Real}   [_text_colour]               Colour of label text.
  @param {Real}   [_text_selection_colour]     Colour of label text for the row/column under the cursor.
  @param {Real}   [_font]                      Set grid text font.
- @param {Array}  [_tile_data]                 Array of arrays of structs, indexed [row][column]. Each struct: (sprite, index, angle, alpha).
+ @param {Array}  [_tile_data]                 Array of arrays of structs, indexed [row][column]. Each struct: (sprite, index, angle, alpha) plus optional (x_scale, y_scale), which multiply the grid scale and default to 1.
  @returns        {Struct.grid}
  */
 function grid
@@ -243,7 +244,7 @@ constructor
         vbuff                 : -1,
         row_labels            : [],
         column_labels         : [],
-        tile_positions        : [],    // Precomputed tile draw structs (x, y, sprite, index, angle, alpha) for visible cells (populated by sync_view).
+        tile_positions        : [],    // Precomputed tile draw structs (x, y, sprite, index, angle, alpha, x_scale, y_scale) for visible cells (populated by sync_view).
         grid_x1               : 0,
         grid_y1               : 0,
         grid_x2               : 0,
@@ -403,12 +404,17 @@ constructor
                     var _sprite = _tile.sprite;
                     var _angle  = _tile.angle;
                     
-                    // Sprite corners relative to origin [3.1b.7c]
+                    // Sprite corners relative to origin (incl. per-tile scale) [3.1b.7c]
                     
-                    var _dx0 = -sprite_get_xoffset(_sprite) * model.x_scale;
-                    var _dx1 = _dx0 + sprite_get_width(_sprite)  * model.x_scale;
-                    var _dy0 = -sprite_get_yoffset(_sprite) * model.y_scale;
-                    var _dy1 = _dy0 + sprite_get_height(_sprite) * model.y_scale;
+                    // Per-tile scale is optional (defaults to 1) and multiplies the grid scale. delete_tile() sets it to 0.
+                    
+                    var _tile_x_scale = model.x_scale * (_tile[$ "x_scale"] ?? 1);
+                    var _tile_y_scale = model.y_scale * (_tile[$ "y_scale"] ?? 1);
+                    
+                    var _dx0 = -sprite_get_xoffset(_sprite) * _tile_x_scale;
+                    var _dx1 = _dx0 + sprite_get_width(_sprite)  * _tile_x_scale;
+                    var _dy0 = -sprite_get_yoffset(_sprite) * _tile_y_scale;
+                    var _dy1 = _dy0 + sprite_get_height(_sprite) * _tile_y_scale;
                     
                     // Rotation values [3.1b.7d]
                     
@@ -430,16 +436,18 @@ constructor
                     var _min_x = min(_dx0 * _cos, _dx1 * _cos) + min(_dy0 * _sin, _dy1 * _sin);
                     var _min_y = min(-_dx0 * _sin, -_dx1 * _sin) + min(_dy0 * _cos, _dy1 * _cos);
                     
-                    // Store draw entry aligned to cell top-left [3.1b.7f]
+                    // Store draw entry aligned to cell top-left (carries tile scale) [3.1b.7f]
                     
                     array_push(view.tile_positions,
                     {
-                        x      : (model.x_offset + (_column * _cell_w)) - _min_x,
-                        y      : (model.y_offset + (_row    * _cell_h)) - _min_y,
-                        sprite : _sprite,
-                        index  : _tile.index,
-                        angle  : _angle,
-                        alpha  : _tile.alpha,
+                        x       : (model.x_offset + (_column * _cell_w)) - _min_x,
+                        y       : (model.y_offset + (_row    * _cell_h)) - _min_y,
+                        sprite  : _sprite,
+                        index   : _tile.index,
+                        angle   : _angle,
+                        alpha   : _tile.alpha,
+                        x_scale : _tile_x_scale,
+                        y_scale : _tile_y_scale,
                     });
                 }
             }
@@ -476,38 +484,44 @@ constructor
     
     /**
  @function get_x()
- @description Gets the column index under the given X coordinate.
+ @description Gets the column index under the given X coordinate. By default the index includes x_shift, so it can be passed straight to tile_data / rotate_tile / delete_tile.
  @since v0.1.0.
  @param {Real} [_x] X coordinate to check (mouse pointer by default).
- @returns {Real} Column index, clamped to a valid range.
+ @param {Bool} [_shifted] True (default) returns the shifted column index (raw + x_shift). False returns the raw on-screen column index (0 = leftmost visible column).
+ @returns {Real} Column index, clamped to the visible columns before any shift is added.
  @self {struct.grid}
      */
     
-    // get_x (Get column index from X coordinate) [3.2c]
+    // get_x (Get column index from X coordinate, shifted or raw) [3.2c]
     
-    static get_x = function(_x = mouse_x) 
+    static get_x = function(_x = mouse_x, _shifted = true) 
     {
         guard_alive(); // Prevents error if called mid deletion. 
         
-        return clamp(floor((_x - model.x_offset) / (model.cell_width * model.x_scale)), 0, floor(model.column_qty) - 1);
+        var _column = clamp(floor((_x - model.x_offset) / (model.cell_width * model.x_scale)), 0, floor(model.column_qty) - 1);
+
+        return _shifted ? _column + model.x_shift : _column;
     }
     
     /**
  @function get_y()
- @description Gets the row index under the given Y coordinate.
+ @description Gets the row index under the given Y coordinate. By default the index includes y_shift, so it can be passed straight to tile_data / rotate_tile / delete_tile.
  @since v0.1.0.
  @param {Real} [_y] Y coordinate to check (mouse pointer by default).
- @returns {Real} Row index, clamped to a valid range.
+ @param {Bool} [_shifted] True (default) returns the shifted row index (raw + y_shift). False returns the raw on-screen row index (0 = topmost visible row).
+ @returns {Real} Row index, clamped to the visible rows before any shift is added.
  @self {struct.grid}
      */
     
-    // get_y (Get row index from Y coordinate) [3.2d]
+    // get_y (Get row index from Y coordinate, shifted or raw) [3.2d]
     
-    static get_y = function(_y = mouse_y) 
+    static get_y = function(_y = mouse_y, _shifted = true) 
     {
         guard_alive(); // Prevents error if called mid deletion.
 
-        return clamp(floor((_y - model.y_offset) / (model.cell_height * model.y_scale)), 0, floor(model.row_qty) - 1);
+        var _row = clamp(floor((_y - model.y_offset) / (model.cell_height * model.y_scale)), 0, floor(model.row_qty) - 1);
+
+        return _shifted ? _row + model.y_shift : _row;
     }
     
     /**
@@ -677,8 +691,10 @@ constructor
         sync_view();
         
         var _inside   = point_in_rectangle(_x, _y, view.grid_x1, view.grid_y1, view.grid_x2, view.grid_y2);
-        var _select_x = _inside ? get_x(_x) : -1;
-        var _select_y = _inside ? get_y(_y) : -1;
+        // Labels are indexed by on-screen position, so request the raw (unshifted) indices.
+
+        var _select_x = _inside ? get_x(_x, false) : -1;
+        var _select_y = _inside ? get_y(_y, false) : -1;
         
         // Grab each label struct into a local and write through it, instead of a chained
         // array[_i].field = ... write.
@@ -752,6 +768,36 @@ constructor
         _tile.angle = (((_tile.angle + _direction) mod 360) + 360) mod 360;
         model.is_dirty = true;
     }
+
+    /**
+ @function delete_tile()
+ @description Deletes the tile at integer cell coordinates (_x, _y) by setting its x and y scale to 0, so it draws nothing, and marks the view dirty.
+ The tile struct stays in tile_data, so its sprite, index, angle and alpha are preserved. Set x_scale and y_scale back to 1 to restore it.
+ @param {Real} _x Integer column coordinate of the target cell.
+ @param {Real} _y Integer row coordinate of the target cell.
+ @self {struct.grid}
+     */
+
+    // delete_tile (Delete tile at cell coordinates by zeroing its scale) [3.2n]
+
+    static delete_tile = function(_x, _y)
+    {
+        guard_alive();
+
+        if (is_undefined(model.tile_data)) then return;
+
+        var _col = floor(_x);
+        var _row = floor(_y);
+
+        if (_row < 0 || _row >= array_length(model.tile_data)) then return;
+        if (_col < 0 || _col >= array_length(model.tile_data[_row])) then return;
+
+        var _tile = model.tile_data[_row][_col];
+
+        _tile.x_scale = 0;
+        _tile.y_scale = 0;
+        model.is_dirty = true;
+    }
     
     // 3.3 Lifecycle & Event Methods [3.3]
     
@@ -783,8 +829,14 @@ constructor
         // Selection & cursor update (after any rebuild above, so highlights are never a frame stale) [3.3a.4]
         
         sync_view();
+		
         set_coords(mouse_x, mouse_y);
         set_cursor(mouse_x, mouse_y);
+		
+		if mouse_check_button_pressed(mb_right)
+		{
+			delete_tile(get_x(), get_y());
+		}
     }
 
     // draw (State preservation & rendering) [3.3b]
@@ -802,7 +854,7 @@ constructor
 
         sync_view();
         
-        // Draw tiles [3.3b.2]
+        // Draw tiles (uses stored per-tile scale) [3.3b.2]
         
         var _tile_count = array_length(view.tile_positions);
         
@@ -814,7 +866,7 @@ constructor
             (
                 _tile.sprite, _tile.index,
                 _tile.x, _tile.y,
-                model.x_scale, model.y_scale, _tile.angle, c_white, _tile.alpha
+                _tile.x_scale, _tile.y_scale, _tile.angle, c_white, _tile.alpha
             );
         }
         
