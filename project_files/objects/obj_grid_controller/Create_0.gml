@@ -8,6 +8,7 @@
 // 0.3 Row and column shift limits
 // 0.4 Scale limits
 // 0.5 Tile rotation direction macros
+// 0.6 Tile flip direction macros
 // 
 // --- PHASE 1: CONTROLLER INITIALIZATION (Create Event) ---
 // 1.1 Singleton guard
@@ -35,7 +36,7 @@
 //          - Build tile draw entries (origin & rotation compensated) [3.1b.7]
 //              - Row loop & out of bounds guard [3.1b.7a]
 //              - Column loop & out of bounds guard [3.1b.7b]
-//              - Sprite corners relative to origin (incl. per-tile scale) [3.1b.7c]
+//              - Sprite corners relative to origin (incl. per-tile scale, negative when flipped) [3.1b.7c]
 //              - Rotation values [3.1b.7d]
 //              - Rotated bounding box top-left [3.1b.7e]
 //              - Store draw entry aligned to cell top-left (carries tile scale) [3.1b.7f]
@@ -54,6 +55,7 @@
 //      3.2l set_cursor (Pointer graphic while over the grid)
 //      3.2m rotate_tile (Rotate tile at cell coordinates by 90 degrees)
 //      3.2n delete_tile (Delete tile at cell coordinates by zeroing its scale)
+//      3.2o flip_tile (Flip tile at cell coordinates by negating its scale)
 // 3.3 Lifecycle & Event Methods
 //      3.3a step (Frame update logic)
 //          - Guard alive [3.3a.1]
@@ -126,6 +128,11 @@
 #macro TILE_ROTATE_CW  -90
 #macro TILE_ROTATE_CCW  90
 
+// Tile flip direction macros [0.6]
+
+#macro TILE_FLIP_HORIZONTAL 0 // Mirrors left-right on screen.
+#macro TILE_FLIP_VERTICAL   1 // Mirrors top-bottom on screen.
+
 // Singleton guard [1.1]
 
 if (variable_global_exists("controller") && instance_exists(global.controller))
@@ -158,7 +165,7 @@ global.grid_vformat = undefined;    // Shared vertex format for all grid instanc
  @param {Real}   [_text_colour]               Colour of label text.
  @param {Real}   [_text_selection_colour]     Colour of label text for the row/column under the cursor.
  @param {Real}   [_font]                      Set grid text font.
- @param {Array}  [_tile_data]                 Array of arrays of structs, indexed [row][column]. Each struct: (sprite, index, angle, alpha) plus optional (x_scale, y_scale), which multiply the grid scale and default to 1.
+ @param {Array}  [_tile_data]                 Array of arrays of structs, indexed [row][column]. Each struct: (sprite, index, angle, alpha) plus optional (x_scale, y_scale), which multiply the grid scale and default to 1. A value of 0 deletes the tile (delete_tile) and a negative value flips it (flip_tile).
  @returns        {Struct.grid}
  */
 function grid
@@ -407,6 +414,8 @@ constructor
                     // Sprite corners relative to origin (incl. per-tile scale) [3.1b.7c]
                     
                     // Per-tile scale is optional (defaults to 1) and multiplies the grid scale. delete_tile() sets it to 0.
+                    // flip_tile() makes it negative, which mirrors the sprite about its origin. That puts _dx1 below _dx0
+                    // (and/or _dy1 below _dy0), which is fine as the bounding box below uses min() over both corners.
                     
                     var _tile_x_scale = model.x_scale * (_tile[$ "x_scale"] ?? 1);
                     var _tile_y_scale = model.y_scale * (_tile[$ "y_scale"] ?? 1);
@@ -432,6 +441,8 @@ constructor
                     // Rotated bounding box top-left [3.1b.7e]
                     
                     // x' = dx*cos + dy*sin, y' = -dx*sin + dy*cos (separable, so min of sums = sum of mins).
+                    // draw_sprite_ext applies scale first, then rotation, which matches the order used here, so a flipped
+                    // tile's bounding box (and therefore its draw position) stays aligned to the cell top-left.
                     
                     var _min_x = min(_dx0 * _cos, _dx1 * _cos) + min(_dy0 * _sin, _dy1 * _sin);
                     var _min_y = min(-_dx0 * _sin, -_dx1 * _sin) + min(_dy0 * _cos, _dy1 * _cos);
@@ -799,6 +810,63 @@ constructor
         model.is_dirty = true;
     }
     
+    /**
+ @function flip_tile()
+ @description Flips the tile at integer cell coordinates (_x, _y) by negating its x or y scale, and marks the view dirty.
+ Calling it again with the same direction flips the tile back.
+ The direction is relative to the screen, not the sprite: GameMaker scales first and rotates second, so on a tile
+ rotated 90 or 270 degrees a negative x scale would mirror top-bottom on screen. The scale axis is swapped for those
+ angles so TILE_FLIP_HORIZONTAL always mirrors left-right. The angle is left unchanged, so rotate_tile() still turns the
+ tile the same visual way after a flip. Deleted tiles (scale 0) are ignored, and the sign of their scale is preserved.
+ Assumes tile angles are multiples of 90, as produced by rotate_tile().
+ @param {Real} _x Integer column coordinate of the target cell.
+ @param {Real} _y Integer row coordinate of the target cell.
+ @param {Real} [_direction] TILE_FLIP_HORIZONTAL (default) or TILE_FLIP_VERTICAL.
+ @self {struct.grid}
+     */
+
+    // flip_tile (Flip tile at cell coordinates by negating its scale) [3.2o]
+
+    static flip_tile = function(_x, _y, _direction = TILE_FLIP_HORIZONTAL)
+    {
+        guard_alive();
+
+        if (is_undefined(model.tile_data)) then return;
+
+        var _col = floor(_x);
+        var _row = floor(_y);
+
+        if (_row < 0 || _row >= array_length(model.tile_data)) then return;
+        if (_col < 0 || _col >= array_length(model.tile_data[_row])) then return;
+
+        var _tile    = model.tile_data[_row][_col];
+        var _x_scale = _tile[$ "x_scale"] ?? 1;
+        var _y_scale = _tile[$ "y_scale"] ?? 1;
+
+        if (_x_scale == 0 || _y_scale == 0) then return; // Deleted tile, nothing to flip.
+
+        // Decide which local axis to negate. Rotation is applied after scale, so on a quarter-turned tile
+        // (90 or 270) the sprite's local x axis points up/down on screen and the axes trade places.
+        // mod keeps the sign of the dividend in GML, so normalise before comparing.
+
+        var _flip_local_x = (_direction == TILE_FLIP_HORIZONTAL);
+
+        if ((((_tile.angle mod 180) + 180) mod 180) == 90) then _flip_local_x = !_flip_local_x;
+
+        if (_flip_local_x)
+        {
+            _tile.x_scale = -_x_scale;
+            _tile.y_scale = _y_scale; // Writes the default back so both fields exist.
+        }
+        else
+        {
+            _tile.x_scale = _x_scale;
+            _tile.y_scale = -_y_scale;
+        }
+
+        model.is_dirty = true;
+    }
+
     // 3.3 Lifecycle & Event Methods [3.3]
     
     /**
@@ -833,11 +901,16 @@ constructor
         set_coords(mouse_x, mouse_y);
         set_cursor(mouse_x, mouse_y);
 		
-		if mouse_check_button_pressed(mb_right)
+		if mouse_check_button_released(mb_left)
 		{
-			delete_tile(get_x(), get_y());
+			flip_tile(get_x(), get_y(), TILE_FLIP_HORIZONTAL);
 		}
-    }
+		
+		if mouse_check_button_released(mb_right)
+		{
+			rotate_tile(get_x(), get_y(), TILE_ROTATE_CCW);
+		}
+	}
 
     // draw (State preservation & rendering) [3.3b]
 
