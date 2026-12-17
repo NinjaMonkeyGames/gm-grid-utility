@@ -7,7 +7,7 @@
 //       0.1 Cell size   0.2 Quantities   0.3 Shifts
 //       0.4 Scale       0.5 Rotation     0.6 Flip
 //   1   Controller initialisation
-//       1.1 Singleton guard   1.2 Globals
+//       1.1 Singleton guard (paired with Cleanup 1.1)   1.2 Globals
 //   2   Constructor setup
 //       2.1 Constructor   2.2 Core variables
 //       2.3 Arguments     2.4 Vertex format
@@ -28,7 +28,10 @@
 // OTHER EVENTS
 //   5   Step:    run each grid's step
 //   6   Draw:    run each grid's draw
-//   7   Cleanup: destroy grids (reverse order) and free the vertex format
+//   7   Cleanup: 7.1 singleton guard (ignore rejected duplicates)
+//                7.2 destroy grids (reverse order)
+//                7.3 free the vertex format
+//                7.4 release the controller reference
 // =============================================================================
 
 // Cell size limits [0.1]
@@ -70,6 +73,8 @@
 #macro TILE_FLIP_VERTICAL   1
 
 // Singleton guard [1.1]
+// A rejected duplicate still fires its Cleanup event, which is why Cleanup
+// opens with its own guard (global.controller != id) [7.1].
 
 if (variable_global_exists("controller") && instance_exists(global.controller))
 {
@@ -666,14 +671,14 @@ constructor
         if (_col < 0 || _col >= array_length(model.tile_data[_row])) then return;
 
         var _tile    = model.tile_data[_row][_col];
-		
+
         var _x_scale = _tile[$ "x_scale"] ?? 1;
         var _y_scale = _tile[$ "y_scale"] ?? 1;
 
         if (_x_scale == 0 || _y_scale == 0) then return; // Deleted tile.
 
         // Scale applies before rotation, so quarter turns swap the axes.
-		
+
         var _flip_local_x = (_direction == TILE_FLIP_HORIZONTAL);
 
         if ((((_tile.angle mod 180) + 180) mod 180) == 90) then _flip_local_x = !_flip_local_x;
