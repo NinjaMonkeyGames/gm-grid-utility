@@ -1,9 +1,9 @@
 {
   "$GMScript":"v1",
-  "%Name":"spt_get_asset_type_as_string",
+  "%Name":"scr_input_validation",
   "isCompatibility":false,
   "isDnD":false,
-  "name":"spt_get_asset_type_as_string",
+  "name":"scr_input_validation",
   "parent":{
     "name":"gm-grid-utility",
     "path":"gm-grid-utility.yyp",
