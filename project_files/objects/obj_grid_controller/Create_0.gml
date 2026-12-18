@@ -5,7 +5,8 @@
 // CREATE EVENT
 //   0   Constants & soft limits
 //       0.1 Cell size   0.2 Quantities   0.3 Shifts
-//       0.4 Scale       0.5 Rotation     0.6 Flip
+//       0.4 Scale       0.5 Offset       0.6 Rotation
+//       0.7 Flip
 //   1   Controller initialisation
 //       1.1 Singleton guard (paired with Cleanup 1.1)   1.2 Globals
 //   2   Constructor setup
@@ -62,15 +63,24 @@
 #macro LIMIT_X_SCALE_MAX 2
 #macro LIMIT_Y_SCALE_MAX 2
 
-// Tile rotation directions [0.5]
+// Offset limits [0.5]
+// The maximums follow the current window size, so they are read each time they are used.
+
+#macro LIMIT_X_OFFSET_MIN 0
+#macro LIMIT_X_OFFSET_MAX window_get_width()
+#macro LIMIT_Y_OFFSET_MIN 0
+#macro LIMIT_Y_OFFSET_MAX window_get_height()
+
+// Tile rotation directions [0.6]
 
 #macro TILE_ROTATE_CW  -90
 #macro TILE_ROTATE_CCW  90
 
-// Tile flip directions, as seen on screen [0.6]
+// Tile flip directions, as seen on screen [0.7]
 
 #macro TILE_FLIP_HORIZONTAL 0
 #macro TILE_FLIP_VERTICAL   1
+
 
 // Singleton guard [1.1]
 // A rejected duplicate still fires its Cleanup event, which is why Cleanup
@@ -109,9 +119,10 @@ global.grid_vformat = undefined;    // Vertex format shared by all grids.
  @param {Array} [_tile_data]              Tile structs indexed [row][column]: sprite, index, angle, alpha, and optional x_scale, y_scale (default 1).
  @returns {Struct.grid}
  */
+
 function grid
 (
-    _x_offset = 32, _y_offset = 32,
+    _x_offset = 1921, _y_offset = 32,
     _cell_width = 256, _cell_height = 256,
     _row_qty = 4, _column_qty = 6,
     _label_text_type_row = false, _label_text_type_column = true,
@@ -121,7 +132,22 @@ function grid
 )
 constructor
 {
-    // Core variables [2.2]
+	validate("grid", 
+			[_x_offset, 
+			_y_offset, 
+			_cell_width, 
+			_cell_height, 
+			_row_qty, 
+			_column_qty, 
+			_label_text_type_row, 
+			_label_text_type_column, 
+			_grid_colour, 
+			_text_colour, 
+			_text_selection_colour, 
+			_font, 
+			_tile_data]);
+    
+	// Core variables [2.2]
 
     is_destroyed               = false;
     label_text_grid_gap_column = 6;
